@@ -1,0 +1,300 @@
+@import '@fontsource-variable/inter/wght.css';
+@import '@fontsource-variable/source-serif-4/wght.css';
+@import '@fontsource-variable/source-serif-4/wght-italic.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ───────── Theme tokens ───────── */
+:root {
+  --side: #f5f5f3;
+  --main: #ffffff;
+  --card: #ffffff;
+  --card-hover: #f0f0ee;
+  --line: #e4e4e0;
+  --line-strong: #9a9aa0;
+  --ink: #18181b;
+  --mute: #71717a;
+  --faint: #a1a1aa;
+  --inverse: #18181b;
+  --inverse-ink: #ffffff;
+  --accent: #6366f1;
+  --danger: #dc2626;
+  --scroll: #d4d4d8;
+  --selection: #c7d2fe;
+  color-scheme: light;
+}
+
+.dark {
+  --side: #0b0b0c;
+  --main: #1c1c1e;
+  --card: #111113;
+  --card-hover: #19191c;
+  --line: #2a2a2d;
+  --line-strong: #6b6b70;
+  --ink: #f4f4f5;
+  --mute: #8a8a91;
+  --faint: #5d5d63;
+  --inverse: #ffffff;
+  --inverse-ink: #0b0b0c;
+  --accent: #818cf8;
+  --danger: #f87171;
+  --scroll: #3a3a3f;
+  --selection: #3b3f7a;
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--side);
+    color: var(--ink);
+    font-family: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  ::selection {
+    background: var(--selection);
+  }
+  button {
+    cursor: pointer;
+  }
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--line-strong);
+    outline-offset: 2px;
+  }
+}
+
+/* Thin, quiet scrollbars like the reference design */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--scroll);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ───────── Document title (squiggle underline) ───────── */
+.doc-title {
+  position: relative;
+  display: inline-block;
+  padding-bottom: 5px;
+}
+.doc-title::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='4' viewBox='0 0 14 4'%3E%3Cpath d='M0 3 Q3.5 0 7 2 T14 2' fill='none' stroke='%238a8a91' stroke-width='1'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-size: 14px 4px;
+  opacity: 0.9;
+}
+.doc-title input {
+  field-sizing: content;
+  min-width: 4ch;
+  max-width: 36ch;
+}
+
+/* ───────── Writing surface ─────────
+   Tailwind's preflight strips margins/bullets, so the page typography lives here. */
+.page {
+  --page-size: 17px;
+  font-size: var(--page-size);
+  line-height: 1.7;
+  color: var(--ink);
+}
+.ProseMirror {
+  outline: none;
+  min-height: 60vh;
+  padding-bottom: 40vh;
+  caret-color: var(--ink);
+}
+.ProseMirror > * + * {
+  margin-top: 1.3em;
+}
+.ProseMirror > p:empty,
+.ProseMirror > p:has(> br:only-child) {
+  min-height: 1.7em;
+}
+.ProseMirror h1,
+.ProseMirror h2,
+.ProseMirror h3 {
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  margin-top: 1.8em;
+}
+.ProseMirror > h1:first-child,
+.ProseMirror > h2:first-child,
+.ProseMirror > h3:first-child {
+  margin-top: 0;
+}
+.ProseMirror h1 {
+  font-size: 1.55em;
+}
+.ProseMirror h2 {
+  font-size: 1.3em;
+}
+.ProseMirror h3 {
+  font-size: 1.12em;
+}
+.ProseMirror em {
+  font-style: italic;
+}
+.ProseMirror strong {
+  font-weight: 700;
+}
+.ProseMirror a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ProseMirror ul,
+.ProseMirror ol {
+  padding-left: 1.5em;
+}
+.ProseMirror ul {
+  list-style: disc;
+}
+.ProseMirror ol {
+  list-style: decimal;
+}
+.ProseMirror li + li {
+  margin-top: 0.35em;
+}
+.ProseMirror li > p {
+  margin: 0;
+}
+.ProseMirror blockquote {
+  border-left: 3px solid var(--line-strong);
+  padding-left: 1.1em;
+  color: var(--mute);
+  font-style: italic;
+}
+.ProseMirror code {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  background: var(--card-hover);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.1em 0.35em;
+}
+.ProseMirror pre {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.9em 1.1em;
+  overflow-x: auto;
+}
+.ProseMirror pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.ProseMirror hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 2em 0;
+}
+.ProseMirror mark {
+  border-radius: 3px;
+  padding: 0 0.1em;
+}
+.ProseMirror img {
+  max-width: 100%;
+  border-radius: 10px;
+}
+.ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+  table-layout: fixed;
+  overflow: hidden;
+}
+.ProseMirror th,
+.ProseMirror td {
+  border: 1px solid var(--line-strong);
+  padding: 0.45em 0.7em;
+  text-align: left;
+  vertical-align: top;
+  position: relative;
+}
+.ProseMirror th {
+  font-weight: 600;
+  background: var(--card-hover);
+}
+.ProseMirror .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--selection);
+  opacity: 0.5;
+  pointer-events: none;
+}
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--faint);
+  pointer-events: none;
+  height: 0;
+}
+
+/* Focus mode: soften everything but the page */
+.focus-mode .page {
+  --page-size: 19px;
+}
+
+/* Print / PDF export in browser mode: only the page */
+@media print {
+  :root,
+  .dark {
+    --ink: #000;
+    --main: #fff;
+    --side: #fff;
+    --line: #ccc;
+    --card-hover: #eee;
+  }
+  html,
+  body,
+  #root,
+  .app-root,
+  .app-root main,
+  .app-root main > div {
+    display: block !important;
+    height: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+  }
+  body {
+    overflow: visible;
+    background: #fff;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .page,
+  .ProseMirror {
+    color: #000 !important;
+  }
+}
