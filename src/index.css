@@ -2,46 +2,71 @@
 @import '@fontsource-variable/source-serif-4/wght.css';
 @import '@fontsource-variable/source-serif-4/wght-italic.css';
 
+@import '@fontsource-variable/lora/wght.css';
+@import '@fontsource-variable/merriweather/wght.css';
+@import '@fontsource-variable/literata/wght.css';
+@import '@fontsource-variable/crimson-pro/wght.css';
+@import '@fontsource-variable/eb-garamond/wght.css';
+@import '@fontsource-variable/playfair-display/wght.css';
+@import '@fontsource-variable/dm-sans/wght.css';
+@import '@fontsource-variable/work-sans/wght.css';
+@import '@fontsource-variable/nunito/wght.css';
+@import '@fontsource-variable/jetbrains-mono/wght.css';
+@import '@fontsource-variable/caveat/wght.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* ───────── Theme tokens ───────── */
+/* ───────── Theme tokens ─────────
+   Warm paper + ink-green: its own look, same quiet three-part layout. */
 :root {
-  --side: #f5f5f3;
-  --main: #ffffff;
-  --card: #ffffff;
-  --card-hover: #f0f0ee;
-  --line: #e4e4e0;
-  --line-strong: #9a9aa0;
-  --ink: #18181b;
-  --mute: #71717a;
-  --faint: #a1a1aa;
-  --inverse: #18181b;
-  --inverse-ink: #ffffff;
-  --accent: #6366f1;
-  --danger: #dc2626;
-  --scroll: #d4d4d8;
-  --selection: #c7d2fe;
+  --side: #f3f0e8;
+  --main: #fdfcf8;
+  --card: #fbfaf5;
+  --card-hover: #ebe7dc;
+  --line: #e1dccd;
+  --line-strong: #a39d8b;
+  --ink: #1d211e;
+  --mute: #69706a;
+  --faint: #a2a79f;
+  --inverse: #1d3b33;
+  --inverse-ink: #fdfcf8;
+  --accent: #0f766e;
+  --danger: #c2410c;
+  --scroll: #d3cebf;
+  --selection: #bfe3dc;
+  --c1: #0f766e;
+  --c2: #d97706;
+  --c3: #4f46e5;
+  --c4: #be185d;
+  --c5: #65a30d;
+  --c6: #0891b2;
   color-scheme: light;
 }
 
 .dark {
-  --side: #0b0b0c;
-  --main: #1c1c1e;
-  --card: #111113;
-  --card-hover: #19191c;
-  --line: #2a2a2d;
-  --line-strong: #6b6b70;
-  --ink: #f4f4f5;
-  --mute: #8a8a91;
-  --faint: #5d5d63;
-  --inverse: #ffffff;
-  --inverse-ink: #0b0b0c;
-  --accent: #818cf8;
-  --danger: #f87171;
-  --scroll: #3a3a3f;
-  --selection: #3b3f7a;
+  --side: #0d100f;
+  --main: #151a18;
+  --card: #111514;
+  --card-hover: #1c2321;
+  --line: #262d2a;
+  --line-strong: #5f6b66;
+  --ink: #ecf1ee;
+  --mute: #8b9792;
+  --faint: #55605b;
+  --inverse: #5eead4;
+  --inverse-ink: #06231f;
+  --accent: #5eead4;
+  --danger: #fb923c;
+  --scroll: #333c38;
+  --selection: #1d4a43;
+  --c1: #2dd4bf;
+  --c2: #fbbf24;
+  --c3: #a5b4fc;
+  --c4: #f472b6;
+  --c5: #a3e635;
+  --c6: #22d3ee;
   color-scheme: dark;
 }
 
@@ -258,6 +283,102 @@
   color: var(--faint);
   pointer-events: none;
   height: 0;
+}
+
+/* Resizable table columns */
+.ProseMirror .tableWrapper {
+  overflow-x: auto;
+  margin: 1.3em 0;
+}
+.ProseMirror .column-resize-handle {
+  position: absolute;
+  right: -2px;
+  top: 0;
+  bottom: -2px;
+  width: 4px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.ProseMirror.resize-cursor {
+  cursor: col-resize;
+}
+.ProseMirror td p,
+.ProseMirror th p {
+  margin: 0;
+}
+.ProseMirror td > * + *,
+.ProseMirror th > * + * {
+  margin-top: 0.5em;
+}
+
+/* Images */
+.ProseMirror img {
+  display: block;
+  height: auto;
+}
+.ProseMirror img.ProseMirror-selectednode {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* To-do lists with tick boxes */
+.ProseMirror ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0.2em;
+}
+.ProseMirror ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65em;
+}
+.ProseMirror ul[data-type='taskList'] li > label {
+  flex: none;
+  margin-top: 0.42em;
+  user-select: none;
+}
+.ProseMirror ul[data-type='taskList'] li > div {
+  flex: 1;
+  min-width: 0;
+}
+.ProseMirror ul[data-type='taskList'] input[type='checkbox'] {
+  width: 1.05em;
+  height: 1.05em;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.ProseMirror ul[data-type='taskList'] li[data-checked='true'] > div {
+  color: var(--mute);
+  text-decoration: line-through;
+}
+.ProseMirror ul[data-type='taskList'] ul[data-type='taskList'] {
+  margin-top: 0.35em;
+}
+
+/* Charts */
+.chart-node {
+  margin: 1.4em 0;
+  padding: 0.9em 1em 0.8em;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  position: relative;
+}
+.chart-node.is-selected,
+.ProseMirror-selectednode > .chart-node {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.chart-node .chart-edit {
+  position: absolute;
+  top: 0.55em;
+  right: 0.6em;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.chart-node:hover .chart-edit,
+.chart-node.is-selected .chart-edit,
+.chart-node .chart-edit:focus-visible {
+  opacity: 1;
 }
 
 /* Focus mode: soften everything but the page */

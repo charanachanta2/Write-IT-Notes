@@ -7,6 +7,7 @@ import type {
   WriteItDocument,
 } from '../types/document';
 import type { WriteItApi } from '../types/api';
+import { docToMarkdown, docToPlainText } from './markdown';
 
 /**
  * Browser fallback used when the app runs without Electron (e.g. `npm run dev` opened in a
@@ -33,6 +34,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   mcpEnabled: true,
   mcpPort: 3942,
   autosaveIntervalMs: 800,
+  autosaveEnabled: true,
 };
 
 const PAGE: PageSettings = {
@@ -60,8 +62,8 @@ function welcomeDoc(): WriteItDocument {
       content: [
         { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Welcome to Write IT' }] },
         p('A quiet place to write. Click anywhere here and start typing — everything saves automatically.'),
-        p('Press Ctrl/Cmd + S to save a checkpoint you can restore later from the history panel on the right.'),
-        p('Use Focus mode (top right) to hide everything except the page. Press Esc to come back.'),
+        p('Press Ctrl/Cmd + S to save a checkpoint you can restore later from Version history in the top bar.'),
+        p('Use Focus mode (top bar) to hide everything except the page. Press Esc to come back.'),
       ],
     },
     plainText: 'Welcome to Write IT',
@@ -221,6 +223,60 @@ export const webApi: WriteItApi = {
       persist();
       return f;
     },
+    async delete(id, opts) {
+      const s = store();
+      const target = s.folders.find((f) => f.id === id);
+      if (!target) return { deleted: false, movedDocs: 0, deletedDocs: 0 };
+      const inside = s.docs.filter((d) => d.folderId === id);
+      if (opts?.deleteDocuments) {
+        const gone = new Set(inside.map((d) => d.id));
+        s.docs = s.docs.filter((d) => !gone.has(d.id));
+        s.revisions = s.revisions.filter((r) => !gone.has(r.documentId));
+      } else {
+        inside.forEach((d) => (d.folderId = null));
+      }
+      s.folders.forEach((f) => f.parentId === id && (f.parentId = target.parentId));
+      s.folders = s.folders.filter((f) => f.id !== id);
+      persist();
+      return {
+        deleted: true,
+        movedDocs: opts?.deleteDocuments ? 0 : inside.length,
+        deletedDocs: opts?.deleteDocuments ? inside.length : 0,
+      };
+    },
+  },
+  library: {
+    async status() {
+      return { path: null, needsSetup: false, missingPath: null };
+    },
+    async choose() {
+      return { ok: false as const, error: 'Choosing a save folder is available in the desktop app.' };
+    },
+    async reveal() {
+      /* nothing to open in the browser */
+    },
+  },
+  claude: {
+    async status() {
+      return {
+        available: false,
+        configPath: '',
+        configExists: false,
+        connected: false,
+        upToDate: false,
+        serverName: 'write-it',
+        snippet: '',
+        claudeCodeCommand: '',
+        bridgeRunning: false,
+        port: store().settings.mcpPort,
+      };
+    },
+    async connect() {
+      return { ok: false as const, error: 'Connecting Claude is available in the desktop app.' };
+    },
+    async disconnect() {
+      return { ok: false as const, error: 'Connecting Claude is available in the desktop app.' };
+    },
   },
   settings: {
     async get() {
@@ -240,12 +296,7 @@ export const webApi: WriteItApi = {
   // The browser preview keeps documents in this browser only, so it has no account.
   account: {
     async status() {
-      return {
-        signedIn: true,
-        user: { id: 'local-user', username: 'Browser preview' },
-        endpoint: store().settings.localGptEndpoint,
-        offline: false,
-      };
+      return { signedIn: false, user: null, endpoint: store().settings.localGptEndpoint, offline: false };
     },
     async probe() {
       return { reachable: false, accountsExist: true, registrationOpen: false };
@@ -254,7 +305,7 @@ export const webApi: WriteItApi = {
       return { ok: false as const, error: 'Sign in is available in the desktop app.' };
     },
     async signOut() {
-      return { signedIn: true, user: { id: 'local-user', username: 'Browser preview' }, endpoint: '', offline: false };
+      return { signedIn: false, user: null, endpoint: '', offline: false };
     },
     onChange() {
       return () => undefined;
@@ -284,10 +335,11 @@ export const webApi: WriteItApi = {
     },
   },
   file: {
-    async export({ format, title, plainText, html }) {
+    async export({ format, title, plainText, html, json }) {
       const name = safeName(title);
-      if (format === 'txt') download(`${name}.txt`, plainText, 'text/plain');
-      else if (format === 'markdown') download(`${name}.md`, turndown.turndown(html), 'text/markdown');
+      if (format === 'txt') download(`${name}.txt`, json ? docToPlainText(json) : plainText, 'text/plain');
+      else if (format === 'markdown')
+        download(`${name}.md`, json ? docToMarkdown(json) : turndown.turndown(html), 'text/markdown');
       else if (format === 'pdf') window.print();
       else
         download(

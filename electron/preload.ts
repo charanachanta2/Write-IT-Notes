@@ -31,6 +31,17 @@ export const writeItApi = {
     list: () => ipcRenderer.invoke('folders:list'),
     create: (name: string, parentId?: string | null) =>
       ipcRenderer.invoke('folders:create', name, parentId),
+    delete: (id: string, opts?: { deleteDocuments?: boolean }) => ipcRenderer.invoke('folders:delete', id, opts),
+  },
+  library: {
+    status: () => ipcRenderer.invoke('library:status'),
+    choose: () => ipcRenderer.invoke('library:choose'),
+    reveal: () => ipcRenderer.invoke('library:reveal'),
+  },
+  claude: {
+    status: () => ipcRenderer.invoke('claude:status'),
+    connect: () => ipcRenderer.invoke('claude:connect'),
+    disconnect: () => ipcRenderer.invoke('claude:disconnect'),
   },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
@@ -63,6 +74,7 @@ export const writeItApi = {
       title: string;
       plainText: string;
       html: string;
+      json?: Record<string, unknown>;
     }) => ipcRenderer.invoke('file:export', payload),
     import: () => ipcRenderer.invoke('file:import'),
   },

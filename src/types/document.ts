@@ -66,6 +66,8 @@ export interface AppSettings {
   mcpEnabled: boolean;
   mcpPort: number;
   autosaveIntervalMs: number;
+  /** When false, nothing is saved until the user presses Save / Ctrl+S (or switches document or closes). */
+  autosaveEnabled: boolean;
 }
 
 export interface AiPreviewState {
@@ -100,3 +102,57 @@ export interface ActivityLogEntry {
   summary: string;
   createdAt: string;
 }
+
+/* ───────── Rich content shared by the editor, the MCP tools and the exporters ───────── */
+
+export type ChartKind = 'bar' | 'line' | 'pie';
+
+/** Attributes of the editor's `chart` node. Stored as-is in the document JSON. */
+export interface ChartData {
+  chartType: ChartKind;
+  title: string;
+  labels: string[];
+  series: Array<{ name: string; values: number[] }>;
+}
+
+/* ───────── Where documents are saved ───────── */
+
+export interface LibraryStatus {
+  /** Folder that holds the documents database. null until the user picks one. */
+  path: string | null;
+  /** True until the user has chosen a save folder (desktop app only). */
+  needsSetup: boolean;
+  /** A previously chosen folder that can no longer be found (drive unplugged, renamed...). */
+  missingPath: string | null;
+}
+
+export type LibraryChooseResult =
+  | { canceled: true }
+  | { ok: true; path: string; mode: 'created' | 'copied' | 'opened' }
+  | { ok: false; error: string };
+
+/* ───────── Claude (Desktop / Code) connection ───────── */
+
+export interface ClaudeConnectStatus {
+  /** False in the browser preview. */
+  available: boolean;
+  /** Full path of claude_desktop_config.json on this computer. */
+  configPath: string;
+  configExists: boolean;
+  /** A "write-it" entry exists in Claude's config. */
+  connected: boolean;
+  /** That entry already matches what Write It would write now. */
+  upToDate: boolean;
+  serverName: string;
+  /** The JSON users can paste inside "mcpServers" by hand. */
+  snippet: string;
+  /** One-line command for Claude Code. */
+  claudeCodeCommand: string;
+  /** Write It's local bridge is listening, which Claude needs to reach the documents. */
+  bridgeRunning: boolean;
+  port: number;
+}
+
+export type ClaudeConnectResult =
+  | { ok: true; status: ClaudeConnectStatus; message: string }
+  | { ok: false; error: string };

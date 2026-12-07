@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import { WriteItDatabase, resolveDatabasePath } from './db/database';
 import { EcosystemBridge } from './mcp/ecosystemBridge';
@@ -6,6 +7,8 @@ import { AccountError, AccountService, plainSecretStore, type SecretStore } from
 import { LocalGptClient } from './mcp/localGptClient';
 import { WriteItMcpServer, type EditorContextReport } from './mcp/mcpServer';
 import { ExportService } from './services/exportService';
+import { ClaudeConnect } from './claude/claudeConnect';
+import type { LibraryChooseResult, LibraryStatus } from '../src/types/document';
 import type { AiAction, AppSettings } from '../src/types/document';
 
 let mainWindow: BrowserWindow | null = null;
@@ -14,6 +17,10 @@ let mcpServer: WriteItMcpServer;
 let editorContext: EditorContextReport | null = null;
 let account: AccountService;
 let localGpt: LocalGptClient;
+let claude: ClaudeConnect;
+/** Folder the user picked for their documents; null until they choose one. */
+let libraryPath: string | null = null;
+let missingLibraryPath: string | null = null;
 const ecosystem = new EcosystemBridge();
 const exporter = new ExportService();
 
@@ -34,15 +41,42 @@ const electronSecrets: SecretStore = {
   },
 };
 
-/** Shows this account's documents; moves pre-account documents to the first account. */
+/** Signing in is optional: it only unlocks LocalGPT. Documents are per device either way. */
 function applyAccount(): void {
   const id = account.accountId();
   db.setOwner(id);
-  if (id) {
-    db.adoptLocalData(id);
-    ecosystem.setIdentity(id, account.status().user?.username ?? 'Writer');
-  }
+  if (id) ecosystem.setIdentity(id, account.status().user?.username ?? 'Writer');
   mainWindow?.webContents.send('account:changed', account.status());
+}
+
+const libraryConfigFile = () => path.join(app.getPath('userData'), 'library.json');
+
+function readLibraryConfig(): string | null {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(libraryConfigFile(), 'utf-8')) as { path?: string };
+    return typeof cfg.path === 'string' && cfg.path ? cfg.path : null;
+  } catch {
+    return null;
+  }
+}
+
+const isDirectory = (p: string) => {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** Puts keyboard focus back in the page. Native dialogs can leave it behind on Windows. */
+function refocus(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.focus();
+  mainWindow.webContents.focus();
+}
+
+function libraryStatus(): LibraryStatus {
+  return { path: libraryPath, needsSetup: !libraryPath, missingPath: missingLibraryPath };
 }
 
 async function loadDevServerWithRetry(win: BrowserWindow, url: string): Promise<void> {
@@ -62,7 +96,8 @@ function createWindow(): void {
     height: 860,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: '#08080a',
+    backgroundColor: '#0d100f',
+    icon: fs.existsSync(path.join(__dirname, '../../build/icon.png')) ? path.join(__dirname, '../../build/icon.png') : undefined,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -77,10 +112,25 @@ function createWindow(): void {
   } else {
     mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
   }
+
+  // Keeps typing and clicking working after a dialog closes or the window comes back.
+  mainWindow.on('focus', () => mainWindow?.webContents.focus());
 }
 
 app.whenReady().then(async () => {
-  const dbPath = resolveDatabasePath(app.getPath('userData'));
+  const legacyPath = resolveDatabasePath(app.getPath('userData'));
+  const configured = readLibraryConfig();
+  let dbPath: string | null = null;
+  if (configured) {
+    if (isDirectory(configured)) {
+      libraryPath = configured;
+      dbPath = path.join(configured, 'write_it.db');
+    } else {
+      missingLibraryPath = configured; // drive unplugged or folder renamed: ask again
+    }
+  } else if (fs.existsSync(legacyPath)) {
+    dbPath = legacyPath; // documents from before the save-folder prompt stay readable
+  }
   db = await WriteItDatabase.create(dbPath);
   const settings = db.getSettings();
 
@@ -92,7 +142,6 @@ app.whenReady().then(async () => {
   localGpt = new LocalGptClient(() => account.credentials());
   account.onChange(applyAccount);
   db.setOwner(account.accountId());
-  if (account.accountId()) db.adoptLocalData(account.accountId()!);
   // Confirms the saved sign-in is still valid (revoked from LocalGPT, password changed...).
   void account.validate();
 
@@ -104,12 +153,24 @@ app.whenReady().then(async () => {
     () => editorContext
   );
 
+  claude = new ClaudeConnect({
+    userDataDir: app.getPath('userData'),
+    getPort: () => db.getSettings().mcpPort,
+    isBridgeRunning: () => mcpServer.isRunning(),
+    shimSource: path.join(__dirname, 'mcp', 'claudeStdio.js'),
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    storeMode: process.platform === 'win32' && Boolean((process as NodeJS.Process & { windowsStore?: boolean }).windowsStore),
+    reveal: (file) => shell.showItemInFolder(file),
+  });
+
   if (settings.mcpEnabled) {
     mcpServer.startHttpBridge(settings.mcpPort, {
       accountId: () => account.accountId(),
       accountOfCaller: (token) => account.accountOfCaller(token),
+      claudeKey: () => claude.keyValue(),
     });
-    ecosystem.registerWriteIt(settings.mcpPort, dbPath, settings.ekyraWorkspacePath);
+    ecosystem.registerWriteIt(settings.mcpPort, db.getPath() ?? '', settings.ekyraWorkspacePath);
   }
 
   registerIpcHandlers();
@@ -154,14 +215,55 @@ function registerIpcHandlers(): void {
     db.createFolder(name, parentId ?? null)
   );
 
+  ipcMain.handle('folders:delete', (_e, id: string, opts?: { deleteDocuments?: boolean }) =>
+    db.deleteFolder(id, opts)
+  );
+
+  ipcMain.handle('library:status', () => libraryStatus());
+  ipcMain.handle('library:choose', async (): Promise<LibraryChooseResult> => {
+    if (!mainWindow) return { canceled: true };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose where Write It saves your documents',
+      defaultPath: app.getPath('documents'),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    refocus();
+    if (picked.canceled || !picked.filePaths.length) return { canceled: true };
+    const folder = picked.filePaths[0];
+    try {
+      // Make sure we can really write there before moving anything.
+      const probe = path.join(folder, `.write-it-test-${process.pid}`);
+      fs.writeFileSync(probe, 'ok');
+      fs.rmSync(probe, { force: true });
+    } catch {
+      return { ok: false, error: "Write It can't save to that folder. Pick another one, or check its permissions." };
+    }
+    try {
+      const target = path.join(folder, 'write_it.db');
+      const mode = db.getPath() === target ? 'opened' : db.relocate(target);
+      libraryPath = folder;
+      missingLibraryPath = null;
+      fs.mkdirSync(app.getPath('userData'), { recursive: true });
+      fs.writeFileSync(libraryConfigFile(), JSON.stringify({ path: folder }), 'utf-8');
+      const settings = db.getSettings();
+      ecosystem.registerWriteIt(settings.mcpPort, target, settings.ekyraWorkspacePath);
+      return { ok: true, path: folder, mode };
+    } catch (err) {
+      return { ok: false, error: `Couldn't start saving there: ${(err as Error).message}` };
+    }
+  });
+  ipcMain.handle('library:reveal', async () => {
+    if (libraryPath) await shell.openPath(libraryPath);
+  });
+
+  ipcMain.handle('claude:status', () => claude.status());
+  ipcMain.handle('claude:connect', () => claude.connect());
+  ipcMain.handle('claude:disconnect', () => claude.disconnect());
+
   ipcMain.handle('settings:get', () => db.getSettings());
   ipcMain.handle('settings:save', (_e, patch: Partial<AppSettings>) => {
     const saved = db.saveSettings(patch);
-    ecosystem.registerWriteIt(
-      saved.mcpPort,
-      resolveDatabasePath(app.getPath('userData')),
-      saved.ekyraWorkspacePath
-    );
+    ecosystem.registerWriteIt(saved.mcpPort, db.getPath() ?? '', saved.ekyraWorkspacePath);
     return saved;
   });
 
@@ -212,16 +314,20 @@ function registerIpcHandlers(): void {
     title: string;
     plainText: string;
     html: string;
+    json?: Record<string, unknown>;
   }) => {
     if (!mainWindow) return { canceled: true };
+    const safeTitle = payload.title.replace(/[\\/:*?"<>|]/g, '').trim() || 'Document';
+    const fileName = `${safeTitle}.${payload.format === 'markdown' ? 'md' : payload.format}`;
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-      defaultPath: `${payload.title}.${payload.format === 'markdown' ? 'md' : payload.format}`,
+      defaultPath: libraryPath ? path.join(libraryPath, fileName) : fileName,
     });
+    refocus();
     if (canceled || !filePath) return { canceled: true };
 
-    if (payload.format === 'docx') await exporter.exportToDocx(payload.title, payload.plainText, filePath);
+    if (payload.format === 'docx') await exporter.exportToDocx(payload.title, payload.plainText, filePath, payload.json);
     if (payload.format === 'pdf') await exporter.exportToPdf(mainWindow, filePath);
-    if (payload.format === 'markdown') exporter.exportToMarkdown(payload.html, filePath);
+    if (payload.format === 'markdown') exporter.exportToMarkdown(payload.html, filePath, payload.json);
     if (payload.format === 'txt') exporter.exportToTxt(payload.plainText, filePath);
 
     return { canceled: false, filePath };
@@ -231,8 +337,10 @@ function registerIpcHandlers(): void {
     if (!mainWindow) return null;
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
+      defaultPath: libraryPath ?? undefined,
       filters: [{ name: 'Documents', extensions: ['docx', 'md', 'txt'] }],
     });
+    refocus();
     if (canceled || !filePaths.length) return null;
     return exporter.importFile(filePaths[0]);
   });

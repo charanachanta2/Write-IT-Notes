@@ -2,9 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import { Sidebar } from './components/Sidebar';
 import { EditorCanvas, type SaveStatus } from './components/EditorCanvas';
-import { RightToolbar, type ToolPanel } from './components/RightToolbar';
+import { TopBar, type ToolPanel } from './components/TopBar';
+import { FormatBar } from './components/FormatBar';
+import { ToolDrawer } from './components/ToolDrawer';
 import { SettingsModal } from './components/SettingsModal';
-import { AuthGate } from './components/AuthGate';
+import { SignInModal } from './components/SignInModal';
+import { SetupScreen } from './components/SetupScreen';
+import { LegalGate } from './components/LegalDialog';
+import { LEGAL_VERSION } from './legal';
+import { useDialogs } from './lib/dialogs';
 import type { AccountStatus } from './types/account';
 import { api, isDesktop } from './lib/api';
 import { DEFAULT_SETTINGS } from './lib/webApi';
@@ -16,6 +22,7 @@ import type {
   DocumentRevision,
   EcosystemStatus,
   Folder,
+  LibraryStatus,
   ThemeMode,
   WriteItDocument,
 } from './types/document';
@@ -25,6 +32,15 @@ interface PendingSave {
   content: Record<string, unknown>;
   plainText: string;
 }
+
+const LEGAL_KEY = 'writeit.legal.accepted';
+const legalAccepted = () => {
+  try {
+    return localStorage.getItem(LEGAL_KEY) === LEGAL_VERSION;
+  } catch {
+    return false;
+  }
+};
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const textToHtml = (text: string) =>
@@ -44,7 +60,6 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [focusMode, setFocusMode] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [railCollapsed, setRailCollapsed] = useState(false);
   const [activePanel, setActivePanel] = useState<ToolPanel | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [aiPreview, setAiPreview] = useState<AiPreviewState | null>(null);
@@ -55,6 +70,10 @@ export default function App() {
   const [importedHtml, setImportedHtml] = useState<{ docId: string; html: string } | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [account, setAccount] = useState<AccountStatus | null>(null);
+  const [library, setLibrary] = useState<LibraryStatus | null>(null);
+  const [signInOpen, setSignInOpen] = useState(false);
+  const [legalOk, setLegalOk] = useState(legalAccepted);
+  const dialogs = useDialogs();
 
   // Refs let long-lived callbacks (timers, window listeners) always see current values.
   const editorRef = useRef<Editor | null>(null);
@@ -104,8 +123,14 @@ export default function App() {
   const handleContentChange = useCallback(
     (docId: string, content: Record<string, unknown>, plainText: string) => {
       pendingRef.current = { docId, content, plainText };
-      setSaveStatus('saving');
       if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = null;
+      if (!settingsRef.current.autosaveEnabled) {
+        // Autosave is off: wait for Save / Ctrl+S, switching document, or closing.
+        setSaveStatus('unsaved');
+        return;
+      }
+      setSaveStatus('saving');
       timerRef.current = setTimeout(() => void flushSave(), settingsRef.current.autosaveIntervalMs || 800);
     },
     [flushSave]
@@ -126,35 +151,51 @@ export default function App() {
 
   /* ───────────── Initial load ───────────── */
 
-  useEffect(() => {
-    void api.account.status().then(setAccount);
-    return api.account.onChange(setAccount);
+  const loadAll = useCallback(async () => {
+    const [docs, flds, cfg] = await Promise.all([api.docs.list(), api.folders.list(), api.settings.get()]);
+    setDocuments(docs);
+    setFolders(flds);
+    setSettings(cfg);
+    setFolderFilter(null);
+    setActiveDocId(docs[0]?.id ?? null);
+    setLoaded(true);
   }, []);
 
-  // Reload everything whenever a different account signs in.
-  const accountId = account?.signedIn ? account.user?.id ?? null : null;
   useEffect(() => {
-    if (!accountId) return;
-    (async () => {
-      const [docs, flds, cfg] = await Promise.all([api.docs.list(), api.folders.list(), api.settings.get()]);
-      setDocuments(docs);
-      setFolders(flds);
-      setSettings(cfg);
-      setActiveDocId(docs[0]?.id ?? null);
-      setLoaded(true);
-    })().catch((err) => console.error('Failed to load', err));
-  }, [accountId]);
+    // Writing never waits for sign-in. Only the save folder is asked for, once, on the desktop.
+    void (async () => {
+      try {
+        void api.account.status().then(setAccount);
+        const lib = await api.library.status();
+        setLibrary(lib);
+        if (!lib.needsSetup) await loadAll();
+      } catch (err) {
+        console.error('Failed to start', err);
+      }
+    })();
+    return api.account.onChange(setAccount);
+  }, [loadAll]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', settings.theme === 'dark');
   }, [settings.theme]);
+
+  // Turning autosave back on saves whatever was waiting.
+  useEffect(() => {
+    if (settings.autosaveEnabled && pendingRef.current) void flushSave();
+  }, [settings.autosaveEnabled, flushSave]);
+
+  // The LocalGPT panel only exists while signed in.
+  useEffect(() => {
+    if (activePanel === 'ai' && isDesktop && account && !account.signedIn) setActivePanel(null);
+  }, [account, activePanel]);
 
   useEffect(() => {
     void loadRevisions(activeDocId);
   }, [activeDocId, activePanel === 'revisions', loadRevisions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (activePanel === 'ai' || activePanel === 'ecosystem' || !ecosystemStatus) {
+    if (activePanel === 'ai' || activePanel === 'connect' || !ecosystemStatus) {
       api.ecosystem.status().then(setEcosystemStatus).catch(() => undefined);
     }
   }, [activePanel]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -162,6 +203,7 @@ export default function App() {
   /* Save on exit / blur, shortcuts */
   useEffect(() => {
     const flush = () => void flushSave();
+    const flushOnBlur = () => settingsRef.current.autosaveEnabled && void flushSave();
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -170,11 +212,11 @@ export default function App() {
       if (e.key === 'Escape') setFocusMode(false);
     };
     window.addEventListener('beforeunload', flush);
-    window.addEventListener('blur', flush);
+    window.addEventListener('blur', flushOnBlur);
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('beforeunload', flush);
-      window.removeEventListener('blur', flush);
+      window.removeEventListener('blur', flushOnBlur);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [flushSave, saveNow]);
@@ -200,6 +242,10 @@ export default function App() {
 
       const docs = await api.docs.list();
       setDocuments(docs);
+      if (ev.type === 'folders_changed' || ev.type === 'create_document') {
+        setFolders(await api.folders.list());
+        if (ev.type === 'folders_changed') setFolderFilter((f) => (f && !docs.length ? null : f));
+      }
 
       if (ev.type === 'open_document') {
         setActiveDocId(ev.documentId);
@@ -263,6 +309,14 @@ export default function App() {
   };
 
   const deleteDoc = async (id: string) => {
+    const doc = documents.find((d) => d.id === id);
+    const ok = await dialogs.confirm({
+      title: `Delete "${doc?.title || 'Untitled'}"?`,
+      message: 'This cannot be undone.',
+      confirmLabel: 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
     if (pendingRef.current?.docId === id) pendingRef.current = null;
     await api.docs.delete(id);
     const remaining = documents.filter((d) => d.id !== id);
@@ -270,11 +324,46 @@ export default function App() {
     if (activeDocId === id) setActiveDocId(remaining[0]?.id ?? null);
   };
 
+  const deleteFolder = async (folder: Folder) => {
+    const inside = documents.filter((d) => d.folderId === folder.id);
+    const choice = await dialogs.choose({
+      title: `Delete the folder "${folder.name}"?`,
+      message: inside.length
+        ? `It holds ${inside.length} document${inside.length === 1 ? '' : 's'}. You can keep them (they move out of the folder) or delete them too.`
+        : 'The folder is empty.',
+      choices: inside.length
+        ? [
+            { id: 'keep', label: 'Delete folder, keep documents' },
+            { id: 'all', label: `Delete folder and ${inside.length === 1 ? 'its document' : `its ${inside.length} documents`}`, danger: true },
+          ]
+        : [{ id: 'keep', label: 'Delete folder', danger: true }],
+    });
+    if (!choice) return;
+    await flushSave();
+    const removing = choice === 'all';
+    if (removing && pendingRef.current && inside.some((d) => d.id === pendingRef.current?.docId)) pendingRef.current = null;
+    try {
+      await api.folders.delete(folder.id, { deleteDocuments: removing });
+    } catch (err) {
+      await dialogs.alert('Could not delete the folder', (err as Error).message);
+      return;
+    }
+    const [docs, flds] = await Promise.all([api.docs.list(), api.folders.list()]);
+    setDocuments(docs);
+    setFolders(flds);
+    setFolderFilter((f) => (f === folder.id ? null : f));
+    if (activeDocIdRef.current && !docs.some((d) => d.id === activeDocIdRef.current)) setActiveDocId(docs[0]?.id ?? null);
+  };
+
   /* ───────────── AI ───────────── */
 
   const handleRunAi = async (action: AiAction, prompt?: string, tone?: string) => {
     const ed = editorRef.current;
     if (!activeDoc || !ed) return;
+    if (isDesktop && !account?.signedIn) {
+      setSignInOpen(true);
+      return;
+    }
     const { from, to } = ed.state.selection;
     const hasSelection = from !== to;
     const text = hasSelection ? ed.state.doc.textBetween(from, to, '\n') : ed.getText();
@@ -290,7 +379,7 @@ export default function App() {
         model: res.model,
       });
     } catch (err) {
-      window.alert((err as Error).message);
+      void dialogs.alert('LocalGPT could not finish', (err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
     } finally {
       setAiLoading(false);
     }
@@ -307,11 +396,39 @@ export default function App() {
 
   /* ───────────── Render ───────────── */
 
-  const showSidebar = !focusMode && !sidebarCollapsed;
-  const showRail = !focusMode && !railCollapsed;
+  const onEditorChange = useCallback((ed: Editor | null) => {
+    editorRef.current = ed;
+    setEditor(ed);
+  }, []);
 
-  if (!account) return <div className="h-screen w-screen bg-side" />;
-  if (!account.signedIn) return <AuthGate status={account} onStatus={setAccount} />;
+  const showSidebar = !focusMode && !sidebarCollapsed;
+
+  if (!legalOk) {
+    return (
+      <LegalGate
+        onAccept={() => {
+          try {
+            localStorage.setItem(LEGAL_KEY, LEGAL_VERSION);
+          } catch {
+            /* still let them in for this session */
+          }
+          setLegalOk(true);
+        }}
+      />
+    );
+  }
+  if (!library) return <div className="h-screen w-screen bg-side" />;
+  if (library.needsSetup && isDesktop) {
+    return (
+      <SetupScreen
+        status={library}
+        onDone={async () => {
+          setLibrary(await api.library.status());
+          await loadAll();
+        }}
+      />
+    );
+  }
   if (!loaded) return <div className="h-screen w-screen bg-side" />;
 
   return (
@@ -321,8 +438,8 @@ export default function App() {
           role="status"
           className="fixed bottom-4 left-1/2 z-50 max-w-[560px] -translate-x-1/2 rounded-xl bg-inverse px-4 py-3 text-[13px] leading-snug text-inverse-ink shadow-lg"
         >
-          Browser preview: your documents stay in this browser and LocalGPT cannot reach them. To let
-          LocalGPT save and edit here, close this tab and run <b>npm run electron:dev</b>.
+          Browser preview: your documents stay in this browser, and Claude and LocalGPT can't reach them. Run{' '}
+          <b>npm run electron:dev</b> for the desktop app.
         </div>
       )}
       {showSidebar && (
@@ -347,8 +464,9 @@ export default function App() {
           onMoveDoc={(id, folderId) => patchDoc(id, { folderId })}
           onCreateFolder={async (name) => {
             const f = await api.folders.create(name);
-            setFolders((prev) => [...prev, f]);
+            setFolders((prev) => [...prev, f].sort((a, b) => a.name.localeCompare(b.name)));
           }}
+          onDeleteFolder={deleteFolder}
           onFolderFilter={setFolderFilter}
           onSetTheme={async (theme: ThemeMode) => {
             setSettings((s) => ({ ...s, theme })); // instant
@@ -358,91 +476,122 @@ export default function App() {
         />
       )}
 
-      <EditorCanvas
-        document={activeDoc}
-        reloadToken={reloadToken}
-        initialHtml={importedHtml && importedHtml.docId === activeDocId ? importedHtml.html : undefined}
-        settings={settings}
-        focusMode={focusMode}
-        sidebarCollapsed={sidebarCollapsed}
-        railCollapsed={railCollapsed}
-        saveStatus={saveStatus}
-        aiPreview={aiPreview}
-        onToggleFocusMode={() => setFocusMode((f) => !f)}
-        onExpandSidebar={() => setSidebarCollapsed(false)}
-        onExpandRail={() => setRailCollapsed(false)}
-        onTitleChange={(title) => activeDocId && patchDoc(activeDocId, { title })}
-        onContentChange={handleContentChange}
-        onApplyAiPreview={applyAiPreview}
-        onDiscardAiPreview={() => setAiPreview(null)}
-        onCreateDoc={() => createDoc(false)}
-        onEditorChange={(ed) => {
-          editorRef.current = ed;
-          setEditor(ed);
-        }}
-      />
-
-      {showRail && (
-        <RightToolbar
-          editor={editor}
-          document={activeDoc}
-          revisions={revisions}
-          ecosystemStatus={ecosystemStatus}
-          aiLoading={aiLoading}
+      <div className="flex min-w-0 flex-1 flex-col bg-main">
+        <TopBar
+          doc={activeDoc}
+          saveStatus={saveStatus}
+          manualSave={!settings.autosaveEnabled}
+          onSave={() => void saveNow()}
+          localGptAvailable={isDesktop && Boolean(account?.signedIn)}
+          focusMode={focusMode}
+          sidebarCollapsed={sidebarCollapsed}
           activePanel={activePanel}
           onPanelChange={setActivePanel}
-          onRunAi={handleRunAi}
-          onExport={async (format: ExportFormat) => {
-            const ed = editorRef.current;
-            if (!activeDoc || !ed) return;
-            await flushSave();
-            await api.file.export({
-              format,
-              title: activeDoc.title,
-              plainText: ed.getText(),
-              html: ed.getHTML(),
-            });
-          }}
-          onImport={async () => {
-            const imported = await api.file.import();
-            if (!imported) return;
-            await flushSave();
-            const created = await api.docs.create({ title: imported.title, plainText: imported.plainText });
-            setDocuments((prev) => [created, ...prev]);
-            setImportedHtml({ docId: created.id, html: imported.html });
-            setActiveDocId(created.id);
-          }}
-          onRestoreRevision={async (revId) => {
-            if (!activeDoc) return;
-            pendingRef.current = null;
-            if (timerRef.current) clearTimeout(timerRef.current);
-            const restored = await api.docs.restore(activeDoc.id, revId);
-            if (restored) {
-              replaceDoc(restored);
-              setImportedHtml(null);
-              setReloadToken((t) => t + 1);
-              setSaveStatus('saved');
-              void loadRevisions(activeDoc.id);
-            }
-          }}
+          onExpandSidebar={() => setSidebarCollapsed(false)}
+          onToggleFocusMode={() => setFocusMode((f) => !f)}
+          onTitleChange={(title) => activeDocId && patchDoc(activeDocId, { title })}
           onOpenSettings={() => setSettingsOpen(true)}
           onNewDoc={() => createDoc(false)}
-          onCollapse={() => setRailCollapsed(true)}
         />
-      )}
+        {!focusMode && editor && activeDoc && <FormatBar editor={editor} />}
+
+        <div className="flex min-h-0 flex-1">
+          <EditorCanvas
+            document={activeDoc}
+            reloadToken={reloadToken}
+            initialHtml={importedHtml && importedHtml.docId === activeDocId ? importedHtml.html : undefined}
+            settings={settings}
+            focusMode={focusMode}
+            aiPreview={aiPreview}
+            onContentChange={handleContentChange}
+            onApplyAiPreview={applyAiPreview}
+            onDiscardAiPreview={() => setAiPreview(null)}
+            onCreateDoc={() => createDoc(false)}
+            onEditorChange={onEditorChange}
+          />
+          {!focusMode && activePanel && (
+            <ToolDrawer
+              panel={activePanel}
+              editor={editor}
+              document={activeDoc}
+              revisions={revisions}
+              ecosystemStatus={ecosystemStatus}
+              account={account}
+              aiLoading={aiLoading}
+              settings={settings}
+              onSaveSettings={async (patch) => setSettings(await api.settings.save(patch))}
+              onClose={() => setActivePanel(null)}
+              onRunAi={handleRunAi}
+              onSignIn={() => setSignInOpen(true)}
+              onSignOut={async () => setAccount(await api.account.signOut())}
+              onExport={async (format: ExportFormat) => {
+                const ed = editorRef.current;
+                if (!activeDoc || !ed) return;
+                await flushSave();
+                try {
+                  await api.file.export({
+                    format,
+                    title: activeDoc.title,
+                    plainText: ed.getText(),
+                    html: ed.getHTML(),
+                    json: ed.getJSON() as Record<string, unknown>,
+                  });
+                } catch (err) {
+                  await dialogs.alert('Could not export', (err as Error).message);
+                }
+              }}
+              onImport={async () => {
+                const imported = await api.file.import();
+                if (!imported) return;
+                await flushSave();
+                const created = await api.docs.create({ title: imported.title, plainText: imported.plainText });
+                setDocuments((prev) => [created, ...prev]);
+                setImportedHtml({ docId: created.id, html: imported.html });
+                setActiveDocId(created.id);
+              }}
+              onRestoreRevision={async (revId) => {
+                if (!activeDoc) return;
+                pendingRef.current = null;
+                if (timerRef.current) clearTimeout(timerRef.current);
+                const restored = await api.docs.restore(activeDoc.id, revId);
+                if (restored) {
+                  replaceDoc(restored);
+                  setImportedHtml(null);
+                  setReloadToken((t) => t + 1);
+                  setSaveStatus('saved');
+                  void loadRevisions(activeDoc.id);
+                }
+              }}
+            />
+          )}
+        </div>
+      </div>
 
       {settingsOpen && (
         <SettingsModal
           settings={settings}
           account={account}
-          onSignOut={async () => {
+          library={library}
+          onSignIn={() => {
             setSettingsOpen(false);
-            setLoaded(false);
+            setSignInOpen(true);
+          }}
+          onSignOut={async () => {
             setAccount(await api.account.signOut());
+          }}
+          onLibraryChanged={async () => {
+            setSettingsOpen(false);
+            pendingRef.current = null;
+            setLibrary(await api.library.status());
+            await loadAll();
           }}
           onSave={async (patch) => setSettings(await api.settings.save(patch))}
           onClose={() => setSettingsOpen(false)}
         />
+      )}
+
+      {signInOpen && account && (
+        <SignInModal endpoint={account.endpoint} onClose={() => setSignInOpen(false)} onStatus={setAccount} />
       )}
     </div>
   );

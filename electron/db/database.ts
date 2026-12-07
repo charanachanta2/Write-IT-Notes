@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import initSqlJs, { type Database as SqlJsDatabase, type SqlValue } from 'sql.js';
+import initSqlJs, { type Database as SqlJsDatabase, type SqlJsStatic, type SqlValue } from 'sql.js';
 import type {
   ActivityLogEntry,
   AppSettings,
@@ -10,6 +10,8 @@ import type {
   PageSettings,
   WriteItDocument,
 } from '../../src/types/document';
+import type { FolderDeleteResult } from '../../src/types/api';
+import { docToPlainText } from '../../src/lib/markdown';
 
 const DEFAULT_PAGE_SETTINGS: PageSettings = {
   size: 'A4',
@@ -31,33 +33,85 @@ const DEFAULT_SETTINGS: AppSettings = {
   mcpEnabled: true,
   mcpPort: 3942,
   autosaveIntervalMs: 800,
+  autosaveEnabled: true,
 };
 
 export class WriteItDatabase {
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private dirty = false;
+
   private constructor(
+    private SQL: SqlJsStatic,
     private db: SqlJsDatabase,
-    private dbPath: string
+    private dbPath: string | null
   ) {
+    this.prepare();
+    this.persistNow();
+  }
+
+  /** `dbPath` null keeps everything in memory until relocate() gives it a home. */
+  static async create(dbPath: string | null): Promise<WriteItDatabase> {
+    const SQL = await initSqlJs();
+    const fileBuffer = dbPath && fs.existsSync(dbPath) ? fs.readFileSync(dbPath) : undefined;
+    const db = fileBuffer ? new SQL.Database(fileBuffer) : new SQL.Database();
+    return new WriteItDatabase(SQL, db, dbPath);
+  }
+
+  private prepare(): void {
     this.initSchema();
     this.migrateLegacyPythonNotes();
     this.seedDefaultsIfEmpty();
-    this.persist();
   }
 
-  static async create(dbPath: string): Promise<WriteItDatabase> {
-    const SQL = await initSqlJs();
-    const fileBuffer = fs.existsSync(dbPath) ? fs.readFileSync(dbPath) : undefined;
-    const db = fileBuffer ? new SQL.Database(fileBuffer) : new SQL.Database();
-    return new WriteItDatabase(db, dbPath);
+  getPath(): string | null {
+    return this.dbPath;
   }
 
+  /** Coalesces the many small writes of typing into one disk write. */
   private persist(): void {
-    const dir = path.dirname(this.dbPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+    this.dirty = true;
+    if (!this.dbPath || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.persistNow();
+    }, 400);
+    this.saveTimer.unref?.();
+  }
+
+  /** Writes the database to disk right now, atomically (temp file, then rename). */
+  persistNow(): void {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
     }
-    const data = this.db.export();
-    fs.writeFileSync(this.dbPath, Buffer.from(data));
+    if (!this.dbPath) return;
+    const dir = path.dirname(this.dbPath);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = `${this.dbPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, Buffer.from(this.db.export()));
+    fs.renameSync(tmp, this.dbPath);
+    this.dirty = false;
+  }
+
+  /**
+   * Moves saving to a new file. An existing database there is opened (nothing is overwritten);
+   * otherwise the current documents are written there.
+   */
+  relocate(newPath: string): 'created' | 'copied' | 'opened' {
+    const hadPath = Boolean(this.dbPath);
+    if (fs.existsSync(newPath)) {
+      const loaded = new this.SQL.Database(fs.readFileSync(newPath));
+      this.persistNow();
+      this.db.close();
+      this.db = loaded;
+      this.dbPath = newPath;
+      this.prepare();
+      this.persistNow();
+      return 'opened';
+    }
+    this.dbPath = newPath;
+    this.persistNow();
+    return hadPath ? 'copied' : 'created';
   }
 
   private queryAll(sql: string, params: SqlValue[] = []): Array<Record<string, unknown>> {
@@ -162,10 +216,19 @@ export class WriteItDatabase {
       this.run("UPDATE app_settings SET local_gpt_model = 'auto:writing' WHERE local_gpt_model = 'llama3.2'");
       this.db.exec('PRAGMA user_version = 3');
     }
+
+    // v4: autosave can be switched off in Settings.
+    if (version < 4) {
+      const cols = this.queryAll('PRAGMA table_info(app_settings)').map((c) => String(c.name));
+      if (!cols.includes('autosave_enabled')) {
+        this.db.exec('ALTER TABLE app_settings ADD COLUMN autosave_enabled INTEGER NOT NULL DEFAULT 1');
+      }
+      this.db.exec('PRAGMA user_version = 4');
+    }
   }
 
-  // ---- account scoping -------------------------------------------------
-  /** Whose documents this database shows. Set from the signed-in LocalGPT account. */
+  // ---- creator ----------------------------------------------------------
+  /** The signed-in account, recorded as the creator of new documents. The library is per device. */
   private owner: string | null = null;
 
   setOwner(accountId: string | null): void {
@@ -185,9 +248,9 @@ export class WriteItDatabase {
     return moved;
   }
 
-  /** The id used in SQL; a signed-out database matches nothing. */
+  /** Creator id for new rows; 'local-user' when nobody is signed in. */
   private who(): string {
-    return this.owner ?? '__signed-out__';
+    return this.owner ?? 'local-user';
   }
 
   /**
@@ -323,8 +386,8 @@ export class WriteItDatabase {
   }
 
   listDocuments(filter?: { query?: string; folderId?: string | null; draftsOnly?: boolean }): WriteItDocument[] {
-    let sql = 'SELECT * FROM documents WHERE owner_id = ?';
-    const params: SqlValue[] = [this.who()];
+    let sql = 'SELECT * FROM documents WHERE 1 = 1';
+    const params: SqlValue[] = [];
 
     if (filter?.query) {
       sql += ' AND LOWER(title) LIKE ?';
@@ -347,7 +410,7 @@ export class WriteItDatabase {
   }
 
   getDocument(id: string): WriteItDocument | null {
-    const row = this.queryOne('SELECT * FROM documents WHERE id = ? AND owner_id = ?', [id, this.who()]);
+    const row = this.queryOne('SELECT * FROM documents WHERE id = ?', [id]);
     return row ? this.mapRowToDoc(row) : null;
   }
 
@@ -358,7 +421,6 @@ export class WriteItDatabase {
     folderId?: string | null;
     isDraft?: boolean;
   }): WriteItDocument {
-    if (!this.owner) throw new Error('Sign in to LocalGPT first.');
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     const content = input.content ?? { type: 'doc', content: [{ type: 'paragraph' }] };
@@ -444,8 +506,23 @@ export class WriteItDatabase {
       );
     }
 
+    this.run(
+      `DELETE FROM revisions WHERE document_id = ? AND id NOT IN (
+         SELECT id FROM revisions WHERE document_id = ? ORDER BY version DESC, created_at DESC LIMIT 30)`,
+      [id, id]
+    );
     this.persist();
     return this.getDocument(id);
+  }
+
+  /** Moves a document into a folder (null = no folder). */
+  moveDocument(id: string, folderId: string | null): WriteItDocument | null {
+    return this.updateDocument(id, { folderId });
+  }
+
+  /** Plain text for a document body, including checklist / table / chart / image lines. */
+  static plainTextOf(content: Record<string, unknown>): string {
+    return docToPlainText(content);
   }
 
   duplicateDocument(id: string): WriteItDocument | null {
@@ -461,16 +538,18 @@ export class WriteItDatabase {
   }
 
   deleteDocument(id: string): boolean {
-    this.run('DELETE FROM documents WHERE id = ? AND owner_id = ?', [id, this.who()]);
+    this.run('DELETE FROM documents WHERE id = ?', [id]);
     const deleted = this.db.getRowsModified() > 0;
+    this.run('DELETE FROM revisions WHERE document_id = ?', [id]);
+    this.run('DELETE FROM ai_activity_log WHERE document_id = ?', [id]);
     this.persist();
     return deleted;
   }
 
   listRevisions(documentId: string): DocumentRevision[] {
     return this.queryAll(
-      'SELECT * FROM revisions WHERE document_id = ? AND document_id IN (SELECT id FROM documents WHERE owner_id = ?) ORDER BY version DESC LIMIT 30',
-      [documentId, this.who()]
+      'SELECT * FROM revisions WHERE document_id = ? ORDER BY version DESC LIMIT 30',
+      [documentId]
     ).map((r) => ({
       id: String(r.id),
       documentId: String(r.document_id),
@@ -497,7 +576,7 @@ export class WriteItDatabase {
   }
 
   listFolders(): Folder[] {
-    return this.queryAll('SELECT * FROM folders WHERE owner_id = ? ORDER BY name ASC', [this.who()]).map((r) => ({
+    return this.queryAll('SELECT * FROM folders ORDER BY name ASC').map((r) => ({
       id: String(r.id),
       name: String(r.name),
       parentId: r.parent_id ? String(r.parent_id) : null,
@@ -506,7 +585,6 @@ export class WriteItDatabase {
   }
 
   createFolder(name: string, parentId: string | null = null): Folder {
-    if (!this.owner) throw new Error('Sign in to LocalGPT first.');
     const id = crypto.randomUUID();
     const createdAt = new Date().toISOString();
     this.run(
@@ -515,6 +593,35 @@ export class WriteItDatabase {
     );
     this.persist();
     return { id, name, parentId, createdAt };
+  }
+
+  getFolder(id: string): Folder | null {
+    const r = this.queryOne('SELECT * FROM folders WHERE id = ?', [id]);
+    return r
+      ? { id: String(r.id), name: String(r.name), parentId: r.parent_id ? String(r.parent_id) : null, createdAt: String(r.created_at) }
+      : null;
+  }
+
+  /**
+   * Removes a folder. Documents inside move out to "no folder", or are deleted with it.
+   * Sub-folders move up to the deleted folder's parent.
+   */
+  deleteFolder(id: string, opts: { deleteDocuments?: boolean } = {}): FolderDeleteResult {
+    const folder = this.getFolder(id);
+    if (!folder) return { deleted: false, movedDocs: 0, deletedDocs: 0 };
+    const docIds = this.queryAll('SELECT id FROM documents WHERE folder_id = ?', [id]).map((r) => String(r.id));
+    let movedDocs = 0;
+    let deletedDocs = 0;
+    if (opts.deleteDocuments) {
+      for (const docId of docIds) if (this.deleteDocument(docId)) deletedDocs += 1;
+    } else {
+      this.run('UPDATE documents SET folder_id = NULL WHERE folder_id = ?', [id]);
+      movedDocs = docIds.length;
+    }
+    this.run('UPDATE folders SET parent_id = ? WHERE parent_id = ?', [folder.parentId, id]);
+    this.run('DELETE FROM folders WHERE id = ?', [id]);
+    this.persist();
+    return { deleted: true, movedDocs, deletedDocs };
   }
 
   logActivity(entry: Omit<ActivityLogEntry, 'id' | 'createdAt'>): void {
@@ -535,12 +642,11 @@ export class WriteItDatabase {
   getActivityLog(documentId?: string): ActivityLogEntry[] {
     const rows = documentId
       ? this.queryAll(
-          'SELECT * FROM ai_activity_log WHERE document_id = ? AND document_id IN (SELECT id FROM documents WHERE owner_id = ?) ORDER BY created_at DESC LIMIT 50',
-          [documentId, this.who()]
+          'SELECT * FROM ai_activity_log WHERE document_id = ? ORDER BY created_at DESC LIMIT 50',
+          [documentId]
         )
       : this.queryAll(
-          'SELECT * FROM ai_activity_log WHERE document_id IN (SELECT id FROM documents WHERE owner_id = ?) ORDER BY created_at DESC LIMIT 50',
-          [this.who()]
+          'SELECT * FROM ai_activity_log ORDER BY created_at DESC LIMIT 50'
         );
 
     return rows.map((r) => ({
@@ -566,6 +672,7 @@ export class WriteItDatabase {
       mcpEnabled: Boolean(row.mcp_enabled),
       mcpPort: Number(row.mcp_port),
       autosaveIntervalMs: Number(row.autosave_interval_ms),
+      autosaveEnabled: row.autosave_enabled === undefined ? true : Boolean(row.autosave_enabled),
     };
   }
 
@@ -575,7 +682,7 @@ export class WriteItDatabase {
       `UPDATE app_settings SET
         theme = ?, font_family = ?, font_size = ?, local_gpt_endpoint = ?,
         local_gpt_model = ?, ekyra_workspace_path = ?, mcp_enabled = ?,
-        mcp_port = ?, autosave_interval_ms = ?
+        mcp_port = ?, autosave_interval_ms = ?, autosave_enabled = ?
        WHERE id = 1`,
       [
         next.theme,
@@ -587,6 +694,7 @@ export class WriteItDatabase {
         next.mcpEnabled ? 1 : 0,
         next.mcpPort,
         next.autosaveIntervalMs,
+        next.autosaveEnabled ? 1 : 0,
       ]
     );
     this.persist();
@@ -594,7 +702,7 @@ export class WriteItDatabase {
   }
 
   close(): void {
-    this.persist();
+    this.persistNow();
     this.db.close();
   }
 }

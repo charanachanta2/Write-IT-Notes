@@ -4,8 +4,12 @@ import type {
   AiAction,
   AppSettings,
   DocumentRevision,
+  ClaudeConnectResult,
+  ClaudeConnectStatus,
   EcosystemStatus,
   Folder,
+  LibraryChooseResult,
+  LibraryStatus,
   WriteItDocument,
 } from './document';
 
@@ -26,6 +30,12 @@ export interface DocUpdatePatch {
   revisionSource?: DocumentRevision['source'];
 }
 
+export interface FolderDeleteResult {
+  deleted: boolean;
+  movedDocs: number;
+  deletedDocs: number;
+}
+
 export interface ImportedFile {
   title: string;
   html: string;
@@ -40,7 +50,9 @@ export interface McpUiEvent {
     | 'create_document'
     | 'rename_document'
     | 'save_document'
-    | 'delete_document';
+    | 'delete_document'
+    | 'folders_changed';
+  /** Empty for events that are not about one document. */
   documentId: string;
   payload?: unknown;
 }
@@ -82,6 +94,20 @@ export interface WriteItApi {
   folders: {
     list(): Promise<Folder[]>;
     create(name: string, parentId?: string | null): Promise<Folder>;
+    /** Documents inside move out to "no folder", unless deleteDocuments is true. */
+    delete(id: string, opts?: { deleteDocuments?: boolean }): Promise<FolderDeleteResult>;
+  };
+  library: {
+    status(): Promise<LibraryStatus>;
+    /** Opens the folder picker and starts saving there. Existing documents come along. */
+    choose(): Promise<LibraryChooseResult>;
+    reveal(): Promise<void>;
+  };
+  claude: {
+    status(): Promise<ClaudeConnectStatus>;
+    /** Adds Write It to Claude Desktop's config file (keeps a backup of the old one). */
+    connect(): Promise<ClaudeConnectResult>;
+    disconnect(): Promise<ClaudeConnectResult>;
   };
   settings: {
     get(): Promise<AppSettings>;
@@ -110,6 +136,8 @@ export interface WriteItApi {
       title: string;
       plainText: string;
       html: string;
+      /** The editor's document JSON; lets DOCX / Markdown keep tables, images, checklists, charts. */
+      json?: Record<string, unknown>;
     }): Promise<{ canceled: boolean; filePath?: string }>;
     import(): Promise<ImportedFile | null>;
   };

@@ -1,11 +1,31 @@
-export const FONT_OPTIONS: Array<{ label: string; stack: string }> = [
-  { label: 'Source Serif 4', stack: '"Source Serif 4 Variable", "Source Serif 4", Georgia, serif' },
-  { label: 'Georgia', stack: 'Georgia, Cambria, "Times New Roman", serif' },
-  { label: 'Times New Roman', stack: '"Times New Roman", Times, serif' },
-  { label: 'Inter', stack: '"Inter Variable", Inter, system-ui, sans-serif' },
-  { label: 'System Sans', stack: 'system-ui, -apple-system, "Segoe UI", sans-serif' },
-  { label: 'Monospace', stack: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace' },
+export interface FontOption {
+  label: string;
+  stack: string;
+  group: 'Serif' | 'Sans-serif' | 'Monospace' | 'Handwriting';
+}
+
+/** Every font here is bundled with the app, so it looks the same offline and on every computer. */
+export const FONT_OPTIONS: FontOption[] = [
+  { label: 'Source Serif 4', group: 'Serif', stack: '"Source Serif 4 Variable", "Source Serif 4", Georgia, serif' },
+  { label: 'Lora', group: 'Serif', stack: '"Lora Variable", Lora, Georgia, serif' },
+  { label: 'Merriweather', group: 'Serif', stack: '"Merriweather Variable", Merriweather, Georgia, serif' },
+  { label: 'Literata', group: 'Serif', stack: '"Literata Variable", Literata, Georgia, serif' },
+  { label: 'Crimson Pro', group: 'Serif', stack: '"Crimson Pro Variable", "Crimson Pro", Georgia, serif' },
+  { label: 'EB Garamond', group: 'Serif', stack: '"EB Garamond Variable", "EB Garamond", Georgia, serif' },
+  { label: 'Playfair Display', group: 'Serif', stack: '"Playfair Display Variable", "Playfair Display", Georgia, serif' },
+  { label: 'Georgia', group: 'Serif', stack: 'Georgia, Cambria, "Times New Roman", serif' },
+  { label: 'Times New Roman', group: 'Serif', stack: '"Times New Roman", Times, serif' },
+  { label: 'Inter', group: 'Sans-serif', stack: '"Inter Variable", Inter, system-ui, sans-serif' },
+  { label: 'DM Sans', group: 'Sans-serif', stack: '"DM Sans Variable", "DM Sans", system-ui, sans-serif' },
+  { label: 'Work Sans', group: 'Sans-serif', stack: '"Work Sans Variable", "Work Sans", system-ui, sans-serif' },
+  { label: 'Nunito', group: 'Sans-serif', stack: '"Nunito Variable", Nunito, system-ui, sans-serif' },
+  { label: 'System Sans', group: 'Sans-serif', stack: 'system-ui, -apple-system, "Segoe UI", sans-serif' },
+  { label: 'JetBrains Mono', group: 'Monospace', stack: '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, Consolas, monospace' },
+  { label: 'Monospace', group: 'Monospace', stack: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace' },
+  { label: 'Caveat', group: 'Handwriting', stack: '"Caveat Variable", Caveat, "Segoe Script", cursive' },
 ];
+
+export const FONT_GROUPS: FontOption['group'][] = ['Serif', 'Sans-serif', 'Monospace', 'Handwriting'];
 
 export function resolveFontStack(label: string): string {
   return FONT_OPTIONS.find((f) => f.label === label)?.stack ?? `${label}, Georgia, serif`;
